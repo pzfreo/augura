@@ -8,10 +8,12 @@ kind of input a bad STEP import produces).
 from __future__ import annotations
 
 from build123d import Box, Cone, Cylinder, Shell, Solid, Sphere
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
 
 from augura import Severity, analyze, find_manifold_issues, is_watertight
+from augura._occt import occt
 from tests.fixtures import SOLID_CUBE
+
+BRepBuilderAPI_MakeSolid = occt("BRepBuilderAPI").BRepBuilderAPI_MakeSolid
 
 
 def test_solid_cube_is_watertight() -> None:

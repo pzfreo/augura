@@ -1,9 +1,9 @@
 """CadQuery input adapter — exact BREP path via shared OCCT kernel.
 
-CadQuery and build123d both wrap the same OpenCASCADE (OCP) kernel, so a
-CadQuery solid is backed by the same ``TopoDS_Shape`` type that build123d uses.
-The adapter extracts that shape and hands it to the standard BREP pipeline
-without any geometry copy.
+CadQuery and build123d both wrap the OpenCASCADE kernel. Up to build123d 0.14
+both use the OCP bindings, so a CadQuery solid is backed by the same
+``TopoDS_Shape`` type and is handed to the BREP pipeline without any copy. From
+0.15 build123d uses nanocct, and CadQuery objects are refused: export STEP.
 
 No hard ``import cadquery`` — the duck-type detection works without CadQuery
 being present, and the conversion only touches attributes that already exist on
@@ -15,7 +15,10 @@ from __future__ import annotations
 from typing import Any
 
 from build123d import Compound, Shape, Solid
-from OCP.TopoDS import TopoDS_Shape
+
+from augura._occt import BINDING, occt
+
+TopoDS_Shape = occt("TopoDS").TopoDS_Shape
 
 
 def is_cadquery(obj: Any) -> bool:
@@ -29,7 +32,7 @@ def is_cadquery(obj: Any) -> bool:
     return module == "cadquery" or module.startswith("cadquery.")
 
 
-def _topo(cq_obj: Any) -> TopoDS_Shape:
+def _topo(cq_obj: Any) -> Any:
     """Extract the validated ``TopoDS_Shape`` from a CadQuery Shape-like object."""
     if not hasattr(cq_obj, "wrapped"):
         raise TypeError(
@@ -40,6 +43,12 @@ def _topo(cq_obj: Any) -> TopoDS_Shape:
     # cq.Vector / cq.Location also have .wrapped, but it holds a gp_Vec /
     # TopLoc_Location rather than OCCT topology — reject before cast.
     if not isinstance(cq_obj.wrapped, TopoDS_Shape):
+        if BINDING != "OCP" and type(cq_obj.wrapped).__module__.startswith("OCP"):
+            raise TypeError(
+                "CadQuery is built on OCP and this build123d on nanocct, so their shapes "
+                "cannot be shared (loading both can crash Python). Export the part to STEP "
+                "and analyse that, or use build123d < 0.15."
+            )
         raise TypeError(
             f"{type(cq_obj).__qualname__!r}.wrapped is not OCCT topology; "
             "expected a cadquery.Shape subclass wrapping a TopoDS_Shape"
@@ -50,7 +59,8 @@ def _topo(cq_obj: Any) -> TopoDS_Shape:
 def as_build123d(cq_obj: Any) -> Shape[Any]:
     """Wrap a CadQuery ``Solid`` / ``Shape`` / ``Workplane`` as a build123d Shape.
 
-    The underlying ``TopoDS_Shape`` is shared — no geometry copy.
+    The underlying ``TopoDS_Shape`` is shared — no geometry copy. Needs a
+    build123d that uses OCP (see the module docstring).
 
     Multi-body input (a multi-solid compound or a ``Workplane`` holding several
     solids, e.g. a print-in-place hinge) is accepted and combined into a single

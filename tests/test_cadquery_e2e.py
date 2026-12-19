@@ -14,6 +14,7 @@ from build123d import Box
 from build123d import Shape as B3dShape
 
 from augura import analyze, as_build123d, is_cadquery, orientation_scores
+from augura._occt import occt
 from augura.cadquery_adapter import as_build123d as _as_build123d
 
 # ---------------------------------------------------------------------------
@@ -176,8 +177,8 @@ def test_analyze_assembly_like_raises_clearly() -> None:
 
 def test_as_build123d_solid_with_stray_face_raises() -> None:
     """A compound mixing one solid with a free face is rejected, not analysed."""
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
+    BRep_Builder = occt("BRep").BRep_Builder
+    TopoDS_Compound = occt("TopoDS").TopoDS_Compound
 
     builder = BRep_Builder()
     compound = TopoDS_Compound()
@@ -193,8 +194,8 @@ def test_as_build123d_solid_with_stray_face_raises() -> None:
 def test_as_build123d_multi_solid_compound_accepted() -> None:
     """A multi-body compound (e.g. print-in-place hinge) is analysed as one part,
     matching the native build123d path."""
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
+    BRep_Builder = occt("BRep").BRep_Builder
+    TopoDS_Compound = occt("TopoDS").TopoDS_Compound
 
     builder = BRep_Builder()
     compound = TopoDS_Compound()
@@ -260,3 +261,19 @@ def test_e2e_real_cadquery_box() -> None:  # pragma: no cover
 
     # Same geometry → same printability findings.
     assert cq_report.findings == b3d_report.findings
+
+
+def test_ocp_shape_refused_when_build123d_uses_nanocct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """build123d 0.15 and CadQuery use unrelated shape types: say so plainly."""
+
+    class TopoDS_Shape:
+        pass
+
+    class Solid:
+        wrapped = TopoDS_Shape()
+
+    TopoDS_Shape.__module__ = "OCP.TopoDS"
+    Solid.__module__ = "cadquery.occ_impl.shapes"
+    monkeypatch.setattr("augura.cadquery_adapter.BINDING", "nanocct")
+    with pytest.raises(TypeError, match="Export the part to STEP"):
+        _as_build123d(Solid())

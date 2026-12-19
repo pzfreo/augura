@@ -41,6 +41,11 @@ jobs:
             build123d: "0.13.0"
           - python-version: "3.14"
             build123d: "0.13.0"
+          # 0.15 replaces OCP with nanocct (Python 3.12+).
+          - python-version: "3.12"
+            build123d: "0.15.0"
+          - python-version: "3.14"
+            build123d: "0.15.0"
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
