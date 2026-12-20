@@ -23,9 +23,12 @@ from __future__ import annotations
 from typing import Any
 
 from build123d import Shape
-from OCP.BRepCheck import BRepCheck_Shell, BRepCheck_Status
 
+from augura._occt import occt
 from augura.report import Finding, Severity
+
+_brep_check = occt("BRepCheck")
+BRepCheck_Shell, BRepCheck_Status = _brep_check.BRepCheck_Shell, _brep_check.BRepCheck_Status
 
 
 def _solid_is_watertight(solid: Shape[Any]) -> bool:

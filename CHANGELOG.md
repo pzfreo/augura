@@ -3,6 +3,13 @@
 All notable changes to augura are documented here. Versions follow PEP 440;
 between releases `pyproject.toml` carries a `.devN` suffix.
 
+## 0.1.9
+
+- **Support build123d 0.15** (`build123d>=0.10,<0.16`), which replaces the `OCP` bindings with
+  `nanocct`. augura uses whichever the installed build123d uses.
+- **CadQuery input needs build123d < 0.15.** CadQuery is built on OCP, so its shapes cannot be
+  shared with nanocct (and loading both can crash Python). augura now says so; export STEP instead.
+
 ## 0.1.8
 
 - **Support build123d 0.12 and 0.13** (`build123d>=0.10,<0.14`). build123d 0.13 runs on OCP 8
