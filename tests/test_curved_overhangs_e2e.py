@@ -363,3 +363,41 @@ def test_a_small_round_that_arches_over_nothing_still_warns() -> None:
         report = analyze(part)
         assert report.bridges == ()
         assert [f for f in report.overhangs if "curved" in f.message]
+
+
+def test_a_roof_that_ends_on_a_hanging_ridge_still_warns() -> None:
+    # Every arc is narrow, but together they roof a wide gap with nothing to land on.
+    def holes(diameter: float, pitch: float, count: int) -> list[Shape[Any]]:
+        first = -pitch * (count - 1) / 2
+        cylinder = Rot(90, 0, 0) * Cylinder(diameter / 2, 60)
+        return [Pos(first + pitch * i, 0, 15) * cylinder for i in range(count)]
+
+    block = Box(60, 20, 30, align=LOW)
+    pocket = Pos(0, 0, 5) * Box(20, 60, 10, align=LOW)
+    for part in (
+        block - holes(6, 4, 2),
+        block - holes(3, 2.5, 6),
+        block - pocket - holes(4, 4, 5),  # the ridges end level with the axes
+    ):
+        report = analyze(part)
+        assert report.bridges == ()
+        assert report.overhangs
+
+
+def test_a_hole_that_breaks_out_through_a_side_still_warns() -> None:
+    # The roof ends at the outer face, which goes up from there, over part of the length.
+    block = Box(20, 40, 30, align=LOW)
+    part = block - Pos(9, 0, 15) * Rot(90, 0, 0) * Cylinder(3, 30)
+    report = analyze(part)
+    assert report.bridges == ()
+    assert report.overhangs
+
+
+def test_a_groove_in_the_bottom_and_a_flat_floored_hole_are_bridges() -> None:
+    block = Box(30, 20, 30, align=LOW)
+    groove = block - Rot(90, 0, 0) * Cylinder(2, 20)
+    hole = Rot(90, 0, 0) * Cylinder(2, 20) - Pos(0, 0, -3) * Box(10, 20, 4)
+    for part in (groove, block - Pos(0, 0, 15) * hole):
+        report = analyze(part)
+        assert report.overhangs == ()
+        assert len(report.bridges) == 1
