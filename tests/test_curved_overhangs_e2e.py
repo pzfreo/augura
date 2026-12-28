@@ -14,6 +14,7 @@ from build123d import (
     Circle,
     Cone,
     Cylinder,
+    Edge,
     Face,
     GeomType,
     Helix,
@@ -34,7 +35,8 @@ from build123d import (
 )
 
 from augura import analyze, find_overhangs, orientation_scores
-from augura.curved_overhang import _outline
+from augura._occt import occt
+from augura.curved_overhang import _curve_direction, _outline
 
 LOW = (Align.CENTER, Align.CENTER, Align.MIN)
 
@@ -141,6 +143,39 @@ def test_every_wave_of_a_corrugated_underside_counts(waves: int) -> None:
     expected = 100 * 10 * sum(math.hypot(1, s) for s in slopes if abs(s) < 1) / n
     curved = [f for f in find_overhangs(slab) if "curved" in f.message]
     assert sum(f.area or 0.0 for f in curved) == pytest.approx(expected, rel=0.01)
+
+
+def test_every_wave_of_an_offset_profile_counts() -> None:
+    # The underside follows a curve stored as an offset of a spline: same waves, own type.
+    waves, step = 16, 0.4
+    count = 16 * waves
+    xs = [6 * waves * i / count for i in range(count + 1)]
+    wave = Spline(*[(x, math.sin(2 * math.pi * x / 6)) for x in xs])
+    curve = occt("BRepAdaptor").BRepAdaptor_Curve(wave.wrapped).BSpline()
+    offset = occt("Geom").Geom_OffsetCurve(curve, -step, occt("gp").gp_Dir(0, 0, 1))
+    edge = Edge(occt("BRepBuilderAPI").BRepBuilderAPI_MakeEdge(offset).Edge())
+    a, b = edge @ 0, edge @ 1
+    slab = Rot(90, 0, 0) * extrude(make_face([edge, Polyline(b, (b.X, 8), (a.X, 8), a)]), 15)
+    # Offsetting by d keeps the slope and stretches each length by 1 - d * curvature.
+    n = 100000
+    expected = 0.0
+    for i in range(n):
+        t = 2 * math.pi * (i + 0.5) / n
+        slope, bend = 2 * math.pi / 6 * math.cos(t), -((2 * math.pi / 6) ** 2) * math.sin(t)
+        if abs(slope) < 1:
+            length = math.hypot(1, slope)
+            expected += length * (1 + step * bend / length**3) * 6 * waves * 15 / n
+    curved = [f for f in find_overhangs(slab) if "curved" in f.message]
+    assert sum(f.area or 0.0 for f in curved) == pytest.approx(expected, rel=0.01)
+
+
+def test_a_trim_edge_stored_as_an_offset_is_sampled_like_its_spline() -> None:
+    d2, gp, adaptor = occt("Geom2d"), occt("gp"), occt("Geom2dAdaptor").Geom2dAdaptor_Curve
+    circle = d2.Geom2d_Circle(gp.gp_Ax2d(gp.gp_Pnt2d(0, 0), gp.gp_Dir2d(1, 0)), 2.0)
+    spline = occt("Geom2dConvert").Geom2dConvert.CurveToBSplineCurve_s(circle)
+    along = _curve_direction(adaptor(spline))
+    assert along.knots
+    assert _curve_direction(adaptor(d2.Geom2d_OffsetCurve(spline, 0.5))) == along
 
 
 def test_every_turn_of_a_coil_counts() -> None:

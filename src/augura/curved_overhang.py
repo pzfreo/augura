@@ -10,8 +10,11 @@ v clipped to the face's outline. The sampling follows the surface: a spline is
 sampled within each of its spans, a circular direction every ``_TURN_STEP``. Where
 the limit falls between two samples on a line it is located on the surface, and
 the strips between lines, which start and end wherever the outline turns, are split
-until the area settles. A patch narrower than
-about 2 degrees of a round face can still fall between the lines.
+until the area settles.
+
+A patch narrower than about 2 degrees of a round face can still fall between the
+lines. A face whose outline has gaps, or whose area does not settle, is counted in
+full and marked as not measured.
 """
 
 from __future__ import annotations
@@ -138,6 +141,13 @@ def _curve_direction(curve: Any) -> _Direction:
         spline = curve.BSpline()
         knots = [spline.Knot(i) for i in range(1, spline.NbKnots() + 1)]
         return _spline(knots, spline.Degree(), spline.IsPeriodic())
+    if kind == kinds.GeomAbs_OffsetCurve:
+        # A profile is a 3D curve; a trim edge is a 2D one, whose adaptor has no OffsetCurve().
+        if hasattr(curve, "OffsetCurve"):
+            basis = occt("GeomAdaptor").GeomAdaptor_Curve(curve.OffsetCurve().BasisCurve())
+        else:
+            basis = occt("Geom2dAdaptor").Geom2dAdaptor_Curve(curve.Curve().BasisCurve())
+        return _curve_direction(basis)
     return _UNKNOWN
 
 
@@ -429,10 +439,10 @@ def _integrate(face: Any, max_nz: float) -> tuple[_Sums, bool, bool]:
     """The integrals over ``face``, whether they can be trusted, and whether it is flat."""
     measurement = _Measurement(face, max_nz)
     sums = measurement.integrate()
-    if measurement.is_open(sums):
-        return sums, False, False
     if measurement.is_flat():
         return sums, True, True
+    if measurement.is_open(sums):
+        return sums, False, False
     if abs(abs(sums[0]) - face.area) > _AREA_TOL * face.area:
         finer = _Measurement(face, max_nz, detail=2).integrate()
         if any(abs(finer[k] - sums[k]) > _AREA_TOL * abs(finer[0]) for k in range(2)):
