@@ -26,15 +26,18 @@ from build123d import (
     Solid,
     Sphere,
     Spline,
+    ThreePointArc,
     Vector,
+    Wire,
     export_step,
     extrude,
+    fillet,
     import_step,
     make_face,
     sweep,
 )
 
-from augura import analyze, find_overhangs, orientation_scores
+from augura import Severity, analyze, find_overhangs, orientation_scores
 from augura._occt import occt
 from augura.curved_overhang import _curve_direction, _outline
 
@@ -284,3 +287,79 @@ def test_a_plane_stored_as_a_spline_is_still_a_flat_face() -> None:
     down = ceiling if ceiling.normal_at(ceiling.center()).Z < 0 else -ceiling
     (overhang,) = find_overhangs(Box(1, 1, 1, align=LOW), faces=[Pos(0, 0, 20) * down])
     assert overhang.message.startswith("Flat 100.0 mm2 ceiling")
+
+
+def _cross_hole(diameter: float) -> Shape[Any]:
+    block = Box(30, 20, 30, align=LOW)
+    return cast(Shape[Any], block - Pos(0, 0, 15) * Rot(90, 0, 0) * Cylinder(diameter / 2, 20))
+
+
+@pytest.mark.parametrize("diameter", [3.0, 6.0])
+def test_a_small_cross_hole_is_a_bridge(diameter: float) -> None:
+    report = analyze(_cross_hole(diameter))
+    assert report.overhangs == ()
+    (bridge,) = report.bridges
+    assert bridge.severity is Severity.INFO
+    # The roof's own area and place, as for an overhang.
+    assert bridge.area == pytest.approx(math.pi * diameter * 20 / 4, rel=2e-3)
+    assert bridge.location is not None and bridge.location[2] > 15
+    pair: list[tuple[float, float, float]] = [(0, 0, 0), (180, 0, 0), (0, 90, 0), (0, -90, 0)]
+    assert [
+        s.overhang_area for s in orientation_scores(_cross_hole(diameter), candidates=pair)
+    ] == [0.0] * 4
+
+
+def test_a_larger_cross_hole_warns() -> None:
+    for part in (_cross_hole(8.0), _bore()):
+        report = analyze(part)
+        assert report.bridges == ()
+        assert len(report.overhangs) == 1
+
+
+def test_max_bridge_moves_the_limit_for_cross_holes() -> None:
+    # The chord of a 6 mm hole at 45 deg is 4.24 mm, that of an 8 mm hole 5.66 mm.
+    assert analyze(_cross_hole(6.0), max_bridge=4.2).overhangs
+    assert analyze(_cross_hole(8.0), max_bridge=5.7).bridges
+
+
+@pytest.mark.parametrize("tilt", [0.5, 1.5])
+def test_only_a_level_hole_is_a_bridge(tilt: float) -> None:
+    hole = Pos(0, 0, 15) * Rot(90 + tilt, 0, 0) * Cylinder(1.5, 40)
+    report = analyze(Box(30, 20, 30, align=LOW) - hole)
+    assert len(report.bridges) == (1 if tilt < 1 else 0)
+    assert len(report.overhangs) == (0 if tilt < 1 else 1)
+
+
+def test_a_blind_hole_and_a_round_topped_slot_are_bridges() -> None:
+    block = Box(30, 20, 30, align=LOW)
+    blind = block - Pos(0, -10, 15) * Rot(90, 0, 0) * Cylinder(1.5, 20)
+    slot = block - Pos(0, 0, 15) * (
+        Rot(90, 0, 0) * Cylinder(2, 20) + Pos(0, 0, -5) * Box(4, 20, 10)
+    )
+    for part in (blind, slot):
+        report = analyze(part)
+        assert report.overhangs == ()
+        assert len(report.bridges) == 1
+
+
+@pytest.mark.parametrize(("diameter", "kind"), [(8.0, "overhang"), (6.0, "bridge")])
+def test_a_hole_split_at_its_crown_is_judged_by_its_whole_width(diameter: float, kind: str) -> None:
+    # STEP files often store a hole as two halves. Half of an 8 mm hole is narrow enough
+    # by itself; the hole is not.
+    r = diameter / 2
+    outer = Wire(Polyline((-15, -15), (15, -15), (15, 15), (-15, 15), close=True).edges())
+    halves = [ThreePointArc((0, -r), (side * r, 0), (0, r)) for side in (1, -1)]
+    block = Rot(90, 0, 0) * Solid.extrude(Face(outer, [Wire(halves)]), Vector(0, 0, 20))
+    assert len(block.faces().filter_by(GeomType.CYLINDER)) == 2
+    assert [f.kind for f in find_overhangs(block)] == [kind, kind]
+
+
+def test_a_small_round_that_arches_over_nothing_still_warns() -> None:
+    # A 3 mm rod on the bed bulges down; a cove under a ledge has one wall only.
+    rod = Pos(0, 0, 1.5) * Rot(90, 0, 0) * Cylinder(1.5, 20)
+    ledge = Pos(0, 0, 10) * Box(5, 20, 20) + Pos(5, 0, 18) * Box(5, 20, 4)
+    corner = [e for e in ledge.edges() if e.center() == Vector(2.5, 0, 16)]
+    for part in (rod, fillet(corner, 2)):
+        report = analyze(part)
+        assert report.bridges == ()
+        assert [f for f in report.overhangs if "curved" in f.message]

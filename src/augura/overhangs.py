@@ -18,6 +18,7 @@ from typing import Any
 from build123d import Face, GeomType, Shape
 from build123d.topology import topo_explore_connected_faces
 
+from augura._occt import occt
 from augura.curved_overhang import CurvedOverhang, measure_curved_overhang
 from augura.footprint import BED_TOL
 from augura.report import Finding, Severity
@@ -59,7 +60,56 @@ def _is_bridgeable(face: Any, shape: Shape[Any], z_plane: float, bed_tol: float)
     return True
 
 
-def _curved_finding(curved: CurvedOverhang) -> Finding:
+def _bore_span(
+    face: Any, shape: Shape[Any], curved: CurvedOverhang, support_angle: float, bed_tol: float
+) -> float | None:
+    """The width a bridge crosses under the roof of a horizontal bore, or a slot's round top.
+
+    None if the face is no such roof: not a cylinder lying within ``_FLAT_TOL`` of
+    horizontal, bulging down instead of arching over, or without walls to land on.
+    The width is the chord across the axis at the support angle, whatever part of the
+    bore this face is: STEP files often split one into two halves.
+    """
+    if face.geom_type != GeomType.CYLINDER or not curved.measured:
+        return None
+    cylinder = occt("BRepAdaptor").BRepAdaptor_Surface(face.wrapped).Cylinder()
+    origin, axis = cylinder.Axis().Location(), cylinder.Axis().Direction()
+    if abs(axis.Z()) > math.sin(math.radians(_FLAT_TOL)):
+        return None
+
+    def axis_z(x: float, y: float) -> float:
+        along = (x - origin.X()) * axis.X() + (y - origin.Y()) * axis.Y()
+        return float(origin.Z() + along * axis.Z())
+
+    if curved.location[2] < axis_z(curved.location[0], curved.location[1]):
+        return None
+    angle = math.radians(min(support_angle, 90.0))
+    for edge in face.edges():
+        # Where the roof ends above the support angle, a neighbour must carry on down past it.
+        middle = edge.center()
+        limit = axis_z(middle.X, middle.Y) + cylinder.Radius() * math.cos(angle)
+        if limit + bed_tol >= edge.bounding_box().max.Z:
+            continue
+        if occt("BRep").BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped):
+            continue  # the seam of a full bore
+        others = [
+            Face(f) for f in topo_explore_connected_faces(edge, shape) if not f.IsSame(face.wrapped)
+        ]
+        if not any(limit - bed_tol > f.bounding_box().min.Z for f in others):
+            return None
+    return float(2 * cylinder.Radius() * math.sin(angle))
+
+
+def _curved_finding(curved: CurvedOverhang, span: float | None, max_bridge: float) -> Finding:
+    if span is not None and span <= max_bridge:
+        return Finding(
+            kind="bridge",
+            severity=Severity.INFO,
+            message=f"Round {curved.area:.1f} mm2 roof, {span:.1f} mm span"
+            " - bridges, no support needed",
+            area=curved.area,
+            location=curved.location,
+        )
     if curved.measured:
         message = (
             f"{curved.area:.1f} mm2 of a {curved.face_area:.1f} mm2 curved face is past the"
@@ -104,6 +154,8 @@ def find_overhangs(
     ``area`` is only the part past the limit, and ``location`` that part's centroid.
     Where it merely touches the build plate, along a line or at a point, nothing is
     deducted. A curved face that cannot be measured is counted in full, and says so.
+    The roof of a horizontal bore is a ``bridge`` too, when the chord across it at
+    ``support_angle`` is at or below ``max_bridge`` (see :func:`_bore_span`).
 
     Pass ``faces`` to avoid re-iterating ``shape.faces()`` when the caller
     already holds the list.
@@ -118,7 +170,8 @@ def find_overhangs(
             fbb = face.bounding_box()
             on_bed = abs(fbb.min.Z - z_min) < bed_tol and abs(fbb.max.Z - z_min) < bed_tol
             if curved.area > 0.0 and not on_bed:
-                findings.append(_curved_finding(curved))
+                span = _bore_span(face, shape, curved, support_angle, bed_tol)
+                findings.append(_curved_finding(curved, span, max_bridge))
             continue
 
         normal = face.normal_at(face.center())

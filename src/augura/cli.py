@@ -174,7 +174,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_MAX_BRIDGE,
         metavar="MM",
-        help="flat ceilings with a span up to this (mm) are bridgeable info, not"
+        help="flat ceilings and round holes with a span up to this (mm) are bridgeable info, not"
         " overhang warnings (default: %(default)s)",
     )
     an.add_argument("--exit-code", action="store_true", help="exit 1 if any ERROR-severity finding")

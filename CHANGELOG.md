@@ -8,9 +8,10 @@ between releases `pyproject.toml` carries a `.devN` suffix.
 - **A curved face's overhang is the area past the support angle** (#66). It used to be judged by
   the normal at one point, so a horizontal bore, a rod lying on the bed or a ball reported
   nothing, or the whole face, depending on how it was turned. The exact path now integrates the
-  surface's own normals over the trimmed face. Parts with horizontal holes, however small, or with
+  surface's own normals over the trimmed face. Larger horizontal holes and
   rounded bottom edges now get an `overhang` warning for that area, and `orientations` can rank
-  poses differently. A curved face that cannot be measured reliably is counted in full, and its
+  poses differently. A horizontal round hole whose roof spans at most `max_bridge` (up to about
+  7 mm across by default) is an informational `bridge`, like a narrow flat ceiling. A curved face that cannot be measured reliably is counted in full, and its
   message says so. Flat faces are judged as before.
 - **Support build123d 0.15** (`build123d>=0.10,<0.16`), which replaces the `OCP` bindings with
   `nanocct`. augura uses whichever the installed build123d uses.

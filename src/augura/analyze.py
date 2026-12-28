@@ -58,7 +58,8 @@ def analyze(
             effect on mesh (STL) inputs — the mesh path has no thin-feature check.
         max_bridge: A flat ceiling whose narrowest span is at or below this many
             mm is reported as a bridgeable ``bridge`` (INFO) instead of an
-            ``overhang`` (WARNING). BREP path only; the mesh path does not bridge-check.
+            ``overhang`` (WARNING). A horizontal round hole counts by the chord across
+            its roof. BREP path only; the mesh path does not bridge-check.
 
     A tessellated mesh (trimesh) is accepted too and routed to the degraded,
     approximate mesh path; the exact BREP path is used for build123d shapes.
