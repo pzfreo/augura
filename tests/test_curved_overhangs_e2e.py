@@ -402,7 +402,7 @@ def test_a_hole_through_a_sharp_edge_still_warns() -> None:
     wedge = make_face(
         Polyline((2, 0), (-28, 30 * math.tan(half)), (-28, -30 * math.tan(half)), (2, 0))
     )
-    rhombus = make_face(Polyline((2, 0), (0, 10), (-2, 0), (0, -10), (2, 0)))
+    rhombus = make_face(Polyline((2, 0), (0, 1.1), (-2, 0), (0, -1.1), (2, 0)))
     for outline in (wedge, rhombus):
         report = analyze(extrude(outline, 30) - hole)
         assert report.bridges == ()
