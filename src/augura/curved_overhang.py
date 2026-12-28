@@ -45,8 +45,9 @@ _EDGE_PIECES = 64
 # whatever its surface type: STEP files do store planes as splines.
 _FLAT_NORMAL_TOL = 1e-4
 # The integration also yields the face's whole area. If that is out by more than this
-# share, the outline or the sampling is not to be trusted.
-_AREA_TOL = 0.01
+# share, the outline or the sampling is not to be trusted. (Tiny faces with ragged
+# trim edges in real STEP files are out by 1 to 2%.)
+_AREA_TOL = 0.05
 
 Point3 = tuple[float, float, float]
 Uv = tuple[float, float]
@@ -344,18 +345,15 @@ def measure_curved_overhang(face: Any, max_nz: float) -> CurvedOverhang | None:
     """Measure where ``face``'s normal Z is below ``max_nz``.
 
     Returns ``None`` for a flat face, whose one normal says it all. A face that cannot
-    be measured counts in full unless every normal seen on it is within the limit.
+    be measured counts in full, whatever was seen of it.
     """
     measurement = _Measurement(face, max_nz)
     whole, past, *moments = measurement.integrate()
     low, high = measurement.normal_min, measurement.normal_max
-    sampled = low[2] <= high[2]
-    if sampled and all(b - a < _FLAT_NORMAL_TOL for a, b in zip(low, high, strict=True)):
+    if low[2] <= high[2] and all(b - a < _FLAT_NORMAL_TOL for a, b in zip(low, high, strict=True)):
         return None
     # abs(): the integrals are negative if the outline runs the other way round.
     if abs(abs(whole) - face.area) > _AREA_TOL * face.area:
-        if sampled and low[2] >= max_nz:
-            return CurvedOverhang(0.0, (0.0, 0.0, 0.0), measured=False)
         center = face.center()
         return CurvedOverhang(face.area, (center.X, center.Y, center.Z), measured=False)
     area = face.area * past / whole
