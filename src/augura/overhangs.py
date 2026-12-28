@@ -59,15 +59,15 @@ def _is_bridgeable(face: Any, shape: Shape[Any], z_plane: float, bed_tol: float)
     return True
 
 
-def _curved_finding(curved: CurvedOverhang, face: Any) -> Finding:
+def _curved_finding(curved: CurvedOverhang) -> Finding:
     if curved.measured:
         message = (
-            f"{curved.area:.1f} mm2 of a {face.area:.1f} mm2 curved face is past the"
+            f"{curved.area:.1f} mm2 of a {curved.face_area:.1f} mm2 curved face is past the"
             " support angle and needs support"
         )
     else:
         message = (
-            f"Curved face could not be measured, so all {face.area:.1f} mm2 of it is"
+            f"Curved face could not be measured, so all {curved.face_area:.1f} mm2 of it is"
             " counted as needing support - check it by eye"
         )
     return Finding(
@@ -118,7 +118,7 @@ def find_overhangs(
             fbb = face.bounding_box()
             on_bed = abs(fbb.min.Z - z_min) < bed_tol and abs(fbb.max.Z - z_min) < bed_tol
             if curved.area > 0.0 and not on_bed:
-                findings.append(_curved_finding(curved, face))
+                findings.append(_curved_finding(curved))
             continue
 
         normal = face.normal_at(face.center())

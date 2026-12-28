@@ -9,14 +9,15 @@ The area is taken in the surface's own (u, v) parameters, along lines of constan
 v clipped to the face's outline. The sampling follows the surface: a spline is
 sampled within each of its spans, a circular direction every ``_TURN_STEP``. Where
 the limit falls between two samples on a line it is located on the surface, and
-the strips between lines are split until the area settles. A patch narrower than
+the strips between lines, which start and end wherever the outline turns, are split
+until the area settles. A patch narrower than
 about 2 degrees of a round face can still fall between the lines.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
@@ -39,8 +40,10 @@ _SPLITS = 8
 # The same for how far a strip may differ from what the lines along its two edges
 # say. Looser, as those are the cruder estimate.
 _EDGES_AGREE = 1e-4
-# Straight pieces per curved trim edge (a straight one needs just one).
-_EDGE_PIECES = 64
+# A trim edge is replaced by straight pieces this close to it, as a share of the
+# outline's extent, halving a piece at most ``_EDGE_HALVINGS`` times.
+_EDGE_TOL = 1e-4
+_EDGE_HALVINGS = 8
 # A face whose unit normals all agree this closely (about 0.006 deg) is flat,
 # whatever its surface type: STEP files do store planes as splines.
 _FLAT_NORMAL_TOL = 1e-4
@@ -48,6 +51,8 @@ _FLAT_NORMAL_TOL = 1e-4
 # share, the outline or the sampling is not to be trusted. (Tiny faces with ragged
 # trim edges in real STEP files are out by 1 to 2%.)
 _AREA_TOL = 0.05
+# Relative error allowed in that reference area.
+_GPROP_EPS = 1e-3
 
 Point3 = tuple[float, float, float]
 Uv = tuple[float, float]
@@ -61,6 +66,8 @@ class CurvedOverhang:
     """Area past the limit, mm2."""
     location: Point3
     """Centroid of that area."""
+    face_area: float
+    """Area of the whole face."""
     measured: bool = True
     """False if the face could not be measured, so that all of it is counted."""
 
@@ -70,37 +77,6 @@ class _Sample:
     normal: Point3
     # Area element, then the area element times x, y and z.
     moments: tuple[float, float, float, float]
-
-
-def _outline(face: Any) -> tuple[list[tuple[Uv, Uv]], list[float]]:
-    """The face's trim edges as directed (u, v) segments, interior on the left, and
-    the lowest and highest v of every edge, sorted."""
-    top_abs = occt("TopAbs")
-    orientation = top_abs.TopAbs_Orientation
-    # The parameter curves are defined for the face as if it were FORWARD.
-    forward = downcast(face.wrapped.Oriented(orientation.TopAbs_FORWARD))
-    segments: list[tuple[Uv, Uv]] = []
-    bounds: set[float] = set()
-    explorer = occt("TopExp").TopExp_Explorer(forward, top_abs.TopAbs_ShapeEnum.TopAbs_EDGE)
-    while explorer.More():
-        # Not face.edges(): a seam bounds the face twice, once each way.
-        edge = downcast(explorer.Current())
-        explorer.Next()
-        if edge.Orientation() not in (orientation.TopAbs_FORWARD, orientation.TopAbs_REVERSED):
-            continue
-        curve = occt("BRepAdaptor").BRepAdaptor_Curve2d(edge, forward)
-        first, last = curve.FirstParameter(), curve.LastParameter()
-        straight = curve.GetType() == occt("GeomAbs").GeomAbs_CurveType.GeomAbs_Line
-        pieces = 1 if straight else _EDGE_PIECES
-        points: list[Uv] = []
-        for i in range(pieces + 1):
-            p = curve.Value(first + (last - first) * i / pieces)
-            points.append((p.X(), p.Y()))
-        bounds.update((min(v for _, v in points), max(v for _, v in points)))
-        if edge.Orientation() == orientation.TopAbs_REVERSED:
-            points.reverse()
-        segments.extend(pairwise(points))
-    return segments, sorted(bounds)
 
 
 def _crossings(segments: list[tuple[Uv, Uv]], v: float) -> list[tuple[float, int]]:
@@ -147,7 +123,7 @@ def _spline(knots: list[float], degree: int, periodic: bool) -> _Direction:
 
 
 def _curve_direction(curve: Any) -> _Direction:
-    """Sampling along the profile of an extruded or revolved surface."""
+    """Sampling along a trim edge, or the profile of an extruded or revolved surface."""
     kinds = occt("GeomAbs").GeomAbs_CurveType
     kind = curve.GetType()
     if kind == kinds.GeomAbs_Line:
@@ -159,6 +135,94 @@ def _curve_direction(curve: Any) -> _Direction:
         knots = [spline.Knot(i) for i in range(1, spline.NbKnots() + 1)]
         return _spline(knots, spline.Degree(), spline.IsPeriodic())
     return _UNKNOWN
+
+
+def _edge_points(curve: Any, extent: Uv) -> list[Uv]:
+    """Points along a trim edge, close enough together for straight lines between them."""
+
+    def at(t: float) -> Uv:
+        p = curve.Value(t)
+        return p.X(), p.Y()
+
+    def refine(t0: float, p0: Uv, t1: float, p1: Uv, halvings: int) -> None:
+        t = (t0 + t1) / 2
+        p = at(t)
+        off = max(abs(p[k] - (p0[k] + p1[k]) / 2) / extent[k] for k in range(2))
+        if halvings and off > _EDGE_TOL:
+            refine(t0, p0, t, p, halvings - 1)
+            refine(t, p, t1, p1, halvings - 1)
+        else:
+            points.extend((p, p1))
+
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    points = [at(first)]
+    if curve.GetType() == occt("GeomAbs").GeomAbs_CurveType.GeomAbs_Line:
+        return [*points, at(last)]
+    for a, b in pairwise(_curve_direction(curve).divide(first, last)):
+        refine(a, points[-1], b, at(b), _EDGE_HALVINGS)
+    return points
+
+
+def _turns(points: list[Uv], axis: int, slack: float) -> list[Uv]:
+    """The points where a trim edge turns back in one parameter by more than ``slack``."""
+    turns: list[Uv] = []
+    low = high = points[0]
+    heading = 0
+    for p in points:
+        if p[axis] > high[axis]:
+            high = p
+        if p[axis] < low[axis]:
+            low = p
+        if heading >= 0 and high[axis] - p[axis] > slack:
+            if heading:
+                turns.append(high)
+            heading, low = -1, p
+        elif heading <= 0 and p[axis] - low[axis] > slack:
+            if heading:
+                turns.append(low)
+            heading, high = 1, p
+    return turns
+
+
+def _outline(face: Any) -> tuple[list[tuple[Uv, Uv]], list[float]]:
+    """The face's trim edges as directed (u, v) segments, interior on the left, and
+    the v of every edge end and of every point where an edge turns, sorted."""
+    top_abs = occt("TopAbs")
+    forward_edge = top_abs.TopAbs_Orientation.TopAbs_FORWARD
+    reversed_edge = top_abs.TopAbs_Orientation.TopAbs_REVERSED
+    # The parameter curves are defined for the face as if it were FORWARD.
+    forward = downcast(face.wrapped.Oriented(forward_edge))
+    curves: list[tuple[Any, bool]] = []
+    explorer = occt("TopExp").TopExp_Explorer(forward, top_abs.TopAbs_ShapeEnum.TopAbs_EDGE)
+    while explorer.More():
+        # Not face.edges(): a seam bounds the face twice, once each way.
+        edge = downcast(explorer.Current())
+        explorer.Next()
+        if edge.Orientation() in (forward_edge, reversed_edge):
+            curve = occt("BRepAdaptor").BRepAdaptor_Curve2d(edge, forward)
+            curves.append((curve, edge.Orientation() == reversed_edge))
+
+    rough: list[Uv] = []
+    for curve, _ in curves:
+        ends = _curve_direction(curve).divide(curve.FirstParameter(), curve.LastParameter())
+        rough.extend((p.X(), p.Y()) for p in (curve.Value(t) for t in ends))
+    if not rough:
+        return [], []
+    spans = [max(p[k] for p in rough) - min(p[k] for p in rough) for k in range(2)]
+    if min(spans) <= 0.0:
+        return [], []
+    extent = (spans[0], spans[1])
+
+    segments: list[tuple[Uv, Uv]] = []
+    bounds: set[float] = set()
+    for curve, backwards in curves:
+        points = _edge_points(curve, extent)
+        marks = [points[0], points[-1]]
+        for axis in range(2):
+            marks += _turns(points, axis, _EDGE_TOL * extent[axis])
+        bounds.update(v for _, v in marks)
+        segments.extend(pairwise(points[::-1] if backwards else points))
+    return segments, sorted(bounds)
 
 
 def _directions(surface: Any) -> tuple[_Direction, _Direction]:
@@ -184,6 +248,14 @@ def _directions(surface: Any) -> tuple[_Direction, _Direction]:
             _spline(vs, spline.VDegree(), spline.IsVPeriodic()),
         )
     return _UNKNOWN, _UNKNOWN
+
+
+def _exact_area(face: Any) -> float:
+    """The face's area. ``face.area`` can be far out where a trim edge is wavy, as it
+    integrates without checking the error."""
+    properties = occt("GProp").GProp_GProps()
+    occt("BRepGProp").BRepGProp.SurfaceProperties_s(face.wrapped, properties, _GPROP_EPS)
+    return float(properties.Mass())
 
 
 def _turning_point(a: Uv, b: Uv, c: Uv) -> Uv | None:
@@ -212,8 +284,9 @@ class _Measurement:
 
     def __init__(self, face: Any, max_nz: float) -> None:
         self._max_nz = max_nz
-        self._area = face.area
+        self.area = _exact_area(face)
         self._segments, self._bounds = _outline(face)
+        self._near = self._segments
         self._face = occt("BRepGProp").BRepGProp_Face(face.wrapped)
         self._point = occt("gp").gp_Pnt()
         self._vector = occt("gp").gp_Vec()
@@ -270,7 +343,7 @@ class _Measurement:
 
     def _line(self, v: float) -> _Sums:
         """The integrals along the line of constant ``v``."""
-        crossings = _crossings(self._segments, v)
+        crossings = _crossings(self._near, v)
         # A line through a gap between two trim curves has an open end: leave it out.
         if not crossings or sum(sign for _, sign in crossings) != 0:
             return _NOTHING
@@ -307,8 +380,8 @@ class _Measurement:
         inner = (self._line(low + third / 2), middle, self._line(high - third / 2))
         fine = [third * sum(line[k] for line in inner) for k in range(5)]
         settled = all(
-            abs(fine[k] - width * middle[k]) <= _SETTLED * self._area
-            and abs(fine[k] - width * (bottom[k] + top[k]) / 2) <= _EDGES_AGREE * self._area
+            abs(fine[k] - width * middle[k]) <= _SETTLED * self.area
+            and abs(fine[k] - width * (bottom[k] + top[k]) / 2) <= _EDGES_AGREE * self.area
             for k in range(2)
         )
         if splits and not settled:
@@ -329,10 +402,17 @@ class _Measurement:
         sums = [0.0] * 5
         if not self._bounds or self._bounds[0] == self._bounds[-1]:
             return _NOTHING
-        positions = self._along_v.divide(self._bounds[0], self._bounds[-1])
+        # Each strip gets five lines, so half as many strips as samples will do.
+        along = replace(self._along_v, per_span=(self._along_v.per_span + 1) // 2)
+        positions = along.divide(self._bounds[0], self._bounds[-1])
         # No strip straddles the end of a trim edge, where the outline can jump, and
         # its edge lines lie just inside it.
         for low, high in pairwise(sorted({*positions, *self._bounds})):
+            self._near = [
+                (a, b)
+                for a, b in self._segments
+                if min(a[1], b[1]) <= high and max(a[1], b[1]) >= low
+            ]
             inset = (high - low) * 1e-6
             at = (low + inset, (low + high) / 2, high - inset)
             strip = self._strip(low, high, tuple(self._line(v) for v in at), _SPLITS)
@@ -353,10 +433,12 @@ def measure_curved_overhang(face: Any, max_nz: float) -> CurvedOverhang | None:
     if low[2] <= high[2] and all(b - a < _FLAT_NORMAL_TOL for a, b in zip(low, high, strict=True)):
         return None
     # abs(): the integrals are negative if the outline runs the other way round.
-    if abs(abs(whole) - face.area) > _AREA_TOL * face.area:
+    exact = measurement.area
+    if abs(abs(whole) - exact) > _AREA_TOL * exact:
         center = face.center()
-        return CurvedOverhang(face.area, (center.X, center.Y, center.Z), measured=False)
-    area = face.area * past / whole
+        full = max(exact, abs(whole))
+        return CurvedOverhang(full, (center.X, center.Y, center.Z), full, measured=False)
+    area = exact * past / whole
     if area <= 0.0:
-        return CurvedOverhang(0.0, (0.0, 0.0, 0.0))
-    return CurvedOverhang(area, (moments[0] / past, moments[1] / past, moments[2] / past))
+        return CurvedOverhang(0.0, (0.0, 0.0, 0.0), exact)
+    return CurvedOverhang(area, (moments[0] / past, moments[1] / past, moments[2] / past), exact)

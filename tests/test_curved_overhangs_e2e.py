@@ -32,6 +32,7 @@ from build123d import (
 )
 
 from augura import analyze, find_overhangs, orientation_scores
+from augura.curved_overhang import _outline
 
 LOW = (Align.CENTER, Align.CENTER, Align.MIN)
 
@@ -157,12 +158,43 @@ def test_every_turn_of_a_coil_counts() -> None:
         assert score.overhang_area == pytest.approx(expected, rel=0.01)
 
 
+@pytest.mark.parametrize(("waves", "height", "level"), [(8, 1.0, -6.6), (16, 0.4, -6.8)])
+def test_a_wavy_trim_edge_is_followed(waves: int, height: float, level: float) -> None:
+    # A lying rod whose underside is cut away along a wave, leaving scraps past 45 deg.
+    def cut(y: float) -> float:
+        return level + height * math.cos(2 * math.pi * waves * y / 40 + 0.7)
+
+    count = 16 * waves
+    wave = Spline(*[(40 * i / count, cut(40 * i / count)) for i in range(count + 1)])
+    above = make_face([wave, Polyline(wave @ 1, (40, 20), (0, 20), wave @ 0)])
+    rod = Pos(0, 20, 0) * Rot(90, 0, 0) * Cylinder(10, 40)
+    part = rod & extrude(Plane.YZ * above, 15, both=True)
+    (wall,) = [f for f in part.faces() if f.geom_type == GeomType.CYLINDER]
+    n = 100000
+    cuts = [math.acos(-cut(40 * (i + 0.5) / n) / 10) for i in range(n)]
+    expected = 2 * 10 * 40 * sum(max(0.0, math.pi / 4 - c) for c in cuts) / n
+    (overhang,) = find_overhangs(part, faces=[wall])
+    assert overhang.area == pytest.approx(expected, abs=0.1)
+    assert "could not be measured" not in overhang.message
+
+
+@pytest.mark.parametrize("kept", [0.0, 0.8])
 def test_a_face_that_cannot_be_measured_is_counted_in_full(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kept: float
 ) -> None:
-    monkeypatch.setattr("augura.curved_overhang._outline", lambda face: ([], []))
-    (overhang,) = analyze(_ball()).overhangs
-    assert overhang.area == pytest.approx(4 * math.pi * 10**2)
+    # An outline that cannot be read, and one that covers only part of the face.
+    def broken(face: Any) -> Any:
+        segments, bounds = _outline(face)
+        if not kept:
+            return [], []
+        return (
+            [((ua, va * kept), (ub, vb * kept)) for (ua, va), (ub, vb) in segments],
+            [v * kept for v in bounds],
+        )
+
+    monkeypatch.setattr("augura.curved_overhang._outline", broken)
+    (overhang,) = analyze(_rod()).overhangs
+    assert overhang.area == pytest.approx(2 * math.pi * 20 * 40)
     assert "could not be measured" in overhang.message
 
 
