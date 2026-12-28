@@ -22,8 +22,10 @@ from build123d import (
     Pos,
     Rot,
     Shape,
+    Solid,
     Sphere,
     Spline,
+    Vector,
     export_step,
     extrude,
     import_step,
@@ -178,24 +180,37 @@ def test_a_wavy_trim_edge_is_followed(waves: int, height: float, level: float) -
     assert "could not be measured" not in overhang.message
 
 
-@pytest.mark.parametrize("kept", [0.0, 0.8])
+@pytest.mark.parametrize("edges_read", [0, 3])
 def test_a_face_that_cannot_be_measured_is_counted_in_full(
-    monkeypatch: pytest.MonkeyPatch, kept: float
+    monkeypatch: pytest.MonkeyPatch, edges_read: int
 ) -> None:
-    # An outline that cannot be read, and one that covers only part of the face.
+    # An outline that cannot be read at all, and one with an edge missing.
     def broken(face: Any) -> Any:
         segments, bounds = _outline(face)
-        if not kept:
-            return [], []
-        return (
-            [((ua, va * kept), (ub, vb * kept)) for (ua, va), (ub, vb) in segments],
-            [v * kept for v in bounds],
-        )
+        rows = [s for s in segments if s[0][1] != s[1][1]]
+        return ([s for s in segments if s is not rows[0]], bounds) if edges_read else ([], [])
 
     monkeypatch.setattr("augura.curved_overhang._outline", broken)
     (overhang,) = analyze(_rod()).overhangs
     assert overhang.area == pytest.approx(2 * math.pi * 20 * 40)
     assert "could not be measured" in overhang.message
+
+
+@pytest.mark.parametrize("waves", [(3, 5), (2, 6)])
+def test_a_wavy_panel_is_measured_although_its_stored_area_is_out(waves: tuple[int, int]) -> None:
+    # build123d's area for these offset faces is 2% and 7% out; the measurement stands.
+    def height(x: float, y: float) -> float:
+        return math.sin(2 * math.pi * waves[0] * x / 40) * math.cos(2 * math.pi * waves[1] * y / 40)
+
+    points = [
+        [Vector(x, y, height(x, y)) for y in (40 * j / 60 for j in range(61))]
+        for x in (40 * i / 60 for i in range(61))
+    ]
+    panel = Solid.thicken(Face.make_surface_from_array_of_points(points), 1.2)
+    top = max((f for f in panel.faces() if f.area > 1600), key=lambda f: f.normal_at(f.center()).Z)
+    findings = find_overhangs(panel, faces=[top])
+    assert sum(f.area or 0.0 for f in findings) < 10
+    assert all("could not be measured" not in f.message for f in findings)
 
 
 def test_only_the_trimmed_part_of_a_curved_face_counts() -> None:

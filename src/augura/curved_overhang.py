@@ -47,12 +47,13 @@ _EDGE_HALVINGS = 8
 # A face whose unit normals all agree this closely (about 0.006 deg) is flat,
 # whatever its surface type: STEP files do store planes as splines.
 _FLAT_NORMAL_TOL = 1e-4
-# The integration also yields the face's whole area. If that is out by more than this
-# share, the outline or the sampling is not to be trusted. (Tiny faces with ragged
-# trim edges in real STEP files are out by 1 to 2%.)
-_AREA_TOL = 0.05
-# Relative error allowed in that reference area.
-_GPROP_EPS = 1e-3
+# The integration also yields the face's whole area. Within this share of
+# ``face.area`` it is taken as right; otherwise, as ``face.area`` can itself be well
+# out on a wavy face, a second integration with twice the samples has to agree.
+_AREA_TOL = 0.01
+# How much of the face's v range may lie on lines that find the outline open. (Tiny
+# faces with ragged trim edges in real STEP files have up to 4%.)
+_OPEN_TOL = 0.05
 
 Point3 = tuple[float, float, float]
 Uv = tuple[float, float]
@@ -107,6 +108,9 @@ class _Direction:
             positions.extend(a + (b - a) * i / count for i in range(1, count))
             positions.append(b)
         return positions
+
+    def finer(self, times: int) -> _Direction:
+        return replace(self, step=self.step / times, per_span=self.per_span * times)
 
 
 _STRAIGHT = _Direction()
@@ -250,14 +254,6 @@ def _directions(surface: Any) -> tuple[_Direction, _Direction]:
     return _UNKNOWN, _UNKNOWN
 
 
-def _exact_area(face: Any) -> float:
-    """The face's area. ``face.area`` can be far out where a trim edge is wavy, as it
-    integrates without checking the error."""
-    properties = occt("GProp").GProp_GProps()
-    occt("BRepGProp").BRepGProp.SurfaceProperties_s(face.wrapped, properties, _GPROP_EPS)
-    return float(properties.Mass())
-
-
 def _turning_point(a: Uv, b: Uv, c: Uv) -> Uv | None:
     """Where, and how high, a curve through three (u, value) points turns between them."""
     if not a[0] < b[0] < c[0]:
@@ -274,25 +270,27 @@ def _turning_point(a: Uv, b: Uv, c: Uv) -> Uv | None:
 
 
 # Integrals along a line, or over a strip: the whole area, then the area past the
-# limit and its moments in x, y and z.
-_Sums = tuple[float, float, float, float, float]
-_NOTHING: _Sums = (0.0, 0.0, 0.0, 0.0, 0.0)
+# limit and its moments in x, y and z, then the v range found open.
+_Sums = tuple[float, ...]
+_NOTHING: _Sums = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_OPEN: _Sums = (0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 
 
 class _Measurement:
-    """One face being measured against one limit."""
+    """One face being measured against one limit, with ``detail`` times the usual samples."""
 
-    def __init__(self, face: Any, max_nz: float) -> None:
+    def __init__(self, face: Any, max_nz: float, detail: int = 1) -> None:
         self._max_nz = max_nz
-        self.area = _exact_area(face)
+        self._area = face.area
         self._segments, self._bounds = _outline(face)
         self._near = self._segments
         self._face = occt("BRepGProp").BRepGProp_Face(face.wrapped)
         self._point = occt("gp").gp_Pnt()
         self._vector = occt("gp").gp_Vec()
-        self._along_u, self._along_v = _directions(
-            occt("BRepAdaptor").BRepAdaptor_Surface(face.wrapped, False)
-        )
+        u, v = _directions(occt("BRepAdaptor").BRepAdaptor_Surface(face.wrapped, False))
+        self._along_u = u.finer(detail)
+        # A strip gets five lines, so half as many strips as samples will do.
+        self._along_v = replace(v, per_span=(v.per_span + 1) // 2).finer(detail)
         self.normal_min = [math.inf] * 3
         self.normal_max = [-math.inf] * 3
 
@@ -344,13 +342,13 @@ class _Measurement:
     def _line(self, v: float) -> _Sums:
         """The integrals along the line of constant ``v``."""
         crossings = _crossings(self._near, v)
-        # A line through a gap between two trim curves has an open end: leave it out.
+        # A line through a gap between two trim curves has an open end.
         if not crossings or sum(sign for _, sign in crossings) != 0:
-            return _NOTHING
+            return _OPEN
         start, end = crossings[0][0], crossings[-1][0]
         if start >= end:
             return _NOTHING
-        sums = [0.0] * 5
+        sums = [0.0] * 6
         for a, b in pairwise(self._line_samples(start, end, v)):
             if a[0] >= b[0]:
                 continue
@@ -369,7 +367,7 @@ class _Measurement:
                     for k in range(4) if past else (0,):
                         ma, mb = a[1].moments[k], b[1].moments[k]
                         sums[past + k] += inside * (hi - lo) * (ma + (mb - ma) * at)
-        return (sums[0], sums[1], sums[2], sums[3], sums[4])
+        return tuple(sums)
 
     def _strip(self, low: float, high: float, lines: tuple[_Sums, ...], splits: int) -> _Sums:
         """The integrals from v = ``low`` to ``high``, given those along the lines at its
@@ -378,10 +376,10 @@ class _Measurement:
         third = width / 3
         bottom, middle, top = lines
         inner = (self._line(low + third / 2), middle, self._line(high - third / 2))
-        fine = [third * sum(line[k] for line in inner) for k in range(5)]
+        fine = [third * sum(line[k] for line in inner) for k in range(6)]
         settled = all(
-            abs(fine[k] - width * middle[k]) <= _SETTLED * self.area
-            and abs(fine[k] - width * (bottom[k] + top[k]) / 2) <= _EDGES_AGREE * self.area
+            abs(fine[k] - width * middle[k]) <= _SETTLED * self._area
+            and abs(fine[k] - width * (bottom[k] + top[k]) / 2) <= _EDGES_AGREE * self._area
             for k in range(2)
         )
         if splits and not settled:
@@ -395,16 +393,22 @@ class _Measurement:
                 )
                 for i in range(3)
             ]
-            fine = [sum(part[k] for part in thirds) for k in range(5)]
-        return (fine[0], fine[1], fine[2], fine[3], fine[4])
+            fine = [sum(part[k] for part in thirds) for k in range(6)]
+        return tuple(fine)
+
+    def is_flat(self) -> bool:
+        pairs = list(zip(self.normal_min, self.normal_max, strict=True))
+        return all(0.0 <= high - low < _FLAT_NORMAL_TOL for low, high in pairs)
+
+    def is_open(self, sums: _Sums) -> bool:
+        """Whether the outline is unreadable, or too full of gaps to integrate over."""
+        return not self._bounds or sums[5] > _OPEN_TOL * (self._bounds[-1] - self._bounds[0])
 
     def integrate(self) -> _Sums:
-        sums = [0.0] * 5
+        sums = [0.0] * 6
         if not self._bounds or self._bounds[0] == self._bounds[-1]:
             return _NOTHING
-        # Each strip gets five lines, so half as many strips as samples will do.
-        along = replace(self._along_v, per_span=(self._along_v.per_span + 1) // 2)
-        positions = along.divide(self._bounds[0], self._bounds[-1])
+        positions = self._along_v.divide(self._bounds[0], self._bounds[-1])
         # No strip straddles the end of a trim edge, where the outline can jump, and
         # its edge lines lie just inside it.
         for low, high in pairwise(sorted({*positions, *self._bounds})):
@@ -416,9 +420,25 @@ class _Measurement:
             inset = (high - low) * 1e-6
             at = (low + inset, (low + high) / 2, high - inset)
             strip = self._strip(low, high, tuple(self._line(v) for v in at), _SPLITS)
-            for k in range(5):
+            for k in range(6):
                 sums[k] += strip[k]
-        return (sums[0], sums[1], sums[2], sums[3], sums[4])
+        return tuple(sums)
+
+
+def _integrate(face: Any, max_nz: float) -> tuple[_Sums, bool, bool]:
+    """The integrals over ``face``, whether they can be trusted, and whether it is flat."""
+    measurement = _Measurement(face, max_nz)
+    sums = measurement.integrate()
+    if measurement.is_open(sums):
+        return sums, False, False
+    if measurement.is_flat():
+        return sums, True, True
+    if abs(abs(sums[0]) - face.area) > _AREA_TOL * face.area:
+        finer = _Measurement(face, max_nz, detail=2).integrate()
+        if any(abs(finer[k] - sums[k]) > _AREA_TOL * abs(finer[0]) for k in range(2)):
+            return max(sums, finer, key=lambda s: abs(s[0])), False, False
+        sums = finer
+    return sums, sums[0] != 0.0, False
 
 
 def measure_curved_overhang(face: Any, max_nz: float) -> CurvedOverhang | None:
@@ -427,18 +447,16 @@ def measure_curved_overhang(face: Any, max_nz: float) -> CurvedOverhang | None:
     Returns ``None`` for a flat face, whose one normal says it all. A face that cannot
     be measured counts in full, whatever was seen of it.
     """
-    measurement = _Measurement(face, max_nz)
-    whole, past, *moments = measurement.integrate()
-    low, high = measurement.normal_min, measurement.normal_max
-    if low[2] <= high[2] and all(b - a < _FLAT_NORMAL_TOL for a, b in zip(low, high, strict=True)):
+    sums, trusted, flat = _integrate(face, max_nz)
+    if flat:
         return None
-    # abs(): the integrals are negative if the outline runs the other way round.
-    exact = measurement.area
-    if abs(abs(whole) - exact) > _AREA_TOL * exact:
+    if not trusted:
         center = face.center()
-        full = max(exact, abs(whole))
-        return CurvedOverhang(full, (center.X, center.Y, center.Z), full, measured=False)
-    area = exact * past / whole
-    if area <= 0.0:
-        return CurvedOverhang(0.0, (0.0, 0.0, 0.0), exact)
-    return CurvedOverhang(area, (moments[0] / past, moments[1] / past, moments[2] / past), exact)
+        whole = max(face.area, abs(sums[0]))
+        return CurvedOverhang(whole, (center.X, center.Y, center.Z), whole, measured=False)
+    # The integrals are negative if the outline runs the other way round.
+    whole, past = abs(sums[0]), sums[1] * math.copysign(1.0, sums[0])
+    if past <= 0.0:
+        return CurvedOverhang(0.0, (0.0, 0.0, 0.0), whole)
+    x, y, z = (moment / sums[1] for moment in sums[2:5])
+    return CurvedOverhang(past, (x, y, z), whole)
