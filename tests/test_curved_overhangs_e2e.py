@@ -11,16 +11,24 @@ import pytest
 from build123d import (
     Align,
     Box,
+    Circle,
     Cone,
     Cylinder,
     Face,
     GeomType,
+    Helix,
+    Plane,
+    Polyline,
     Pos,
     Rot,
     Shape,
     Sphere,
+    Spline,
     export_step,
+    extrude,
     import_step,
+    make_face,
+    sweep,
 )
 
 from augura import analyze, find_overhangs, orientation_scores
@@ -92,6 +100,70 @@ def test_the_support_angle_sets_how_much_of_a_curve_counts() -> None:
     for angle in (20.0, 60.0):
         (overhang,) = analyze(_bore(), support_angle=angle).overhangs
         assert overhang.area == pytest.approx(2 * math.radians(angle) * 15 * 30, rel=2e-3)
+
+
+@pytest.mark.parametrize("angle", [5.0, 10.0, 30.0, 44.0, 46.0, 50.0, 80.0])
+@pytest.mark.parametrize("pose", [(0, 0, 0), (90, 0, 0), (33, 21, 70)])
+def test_a_ball_at_any_angle_in_any_pose(angle: float, pose: tuple[float, float, float]) -> None:
+    ball = Rot(*pose) * Sphere(10)
+    (overhang,) = analyze(ball, support_angle=angle).overhangs
+    assert overhang.area == pytest.approx(
+        2 * math.pi * 10**2 * (1 - math.cos(math.radians(angle))),
+        rel=0.01,
+        abs=0.05,  # 0.004% of the ball: the area settles to a share of the face
+    )
+
+
+@pytest.mark.parametrize("foot", [0.5, 1.0, 2.0])
+def test_a_ball_with_a_flat_foot_loses_the_foot(foot: float) -> None:
+    ball = Sphere(10) - Pos(0, 0, -20 + foot) * Box(40, 40, 20)
+    (overhang,) = [f for f in analyze(ball).overhangs if "curved" in f.message]
+    # The zone between the foot and 45 deg: 2 * pi * r * its height.
+    zone = 2 * math.pi * 10 * (10 * (1 - math.cos(math.pi / 4)) - foot)
+    assert overhang.area == pytest.approx(zone, rel=0.01)
+
+
+@pytest.mark.parametrize("waves", [3, 16])
+def test_every_wave_of_a_corrugated_underside_counts(waves: int) -> None:
+    # One spline face; a fixed number of samples across it would miss whole waves.
+    count = 60 * waves
+    xs = [100 * i / count for i in range(count + 1)]
+    slope = 1.5
+    height = slope * 100 / (2 * math.pi * waves)
+    wave = Spline(*[(x, height * math.sin(2 * math.pi * waves * x / 100)) for x in xs])
+    rest = Polyline((100, 0), (100, 40), (0, 40), (0, 0))
+    slab = Rot(90, 0, 0) * extrude(make_face([wave, rest]), 10)
+    n = 20000
+    slopes = [slope * math.cos(2 * math.pi * (i + 0.5) / n) for i in range(n)]
+    expected = 100 * 10 * sum(math.hypot(1, s) for s in slopes if abs(s) < 1) / n
+    curved = [f for f in find_overhangs(slab) if "curved" in f.message]
+    assert sum(f.area or 0.0 for f in curved) == pytest.approx(expected, rel=0.01)
+
+
+def test_every_turn_of_a_coil_counts() -> None:
+    # A 16-turn spring lying on its side: one spline face.
+    pitch, radius, wire, turns = 3.0, 10.0, 1.0, 16
+    path = Helix(pitch, pitch * turns, radius)
+    spring = sweep(Plane(origin=path @ 0, z_dir=path % 0) * Circle(wire), path=path)
+    # Where the wire climbs, less of its underside faces down past 45 deg.
+    turn = math.hypot(2 * math.pi * radius, pitch)
+    n = 20000
+    climbs = [2 * math.pi * radius / turn * math.cos(2 * math.pi * i / n) for i in range(n)]
+    down = [math.sqrt(1 - c * c) for c in climbs]
+    limit = math.cos(math.pi / 4)
+    share = sum(2 * math.acos(limit / d) for d in down if d > limit) / n
+    expected = turns * turn * wire * share
+    for score in orientation_scores(spring, candidates=[(90.0, 0.0, 0.0), (-90.0, 0.0, 0.0)]):
+        assert score.overhang_area == pytest.approx(expected, rel=0.01)
+
+
+def test_a_face_that_cannot_be_measured_is_counted_in_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("augura.curved_overhang._outline", lambda face: ([], []))
+    (overhang,) = analyze(_ball()).overhangs
+    assert overhang.area == pytest.approx(4 * math.pi * 10**2)
+    assert "could not be measured" in overhang.message
 
 
 def test_only_the_trimmed_part_of_a_curved_face_counts() -> None:

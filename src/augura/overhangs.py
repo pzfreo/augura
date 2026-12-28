@@ -18,7 +18,7 @@ from typing import Any
 from build123d import Face, GeomType, Shape
 from build123d.topology import topo_explore_connected_faces
 
-from augura.curved_overhang import measure_curved_overhang
+from augura.curved_overhang import CurvedOverhang, measure_curved_overhang
 from augura.footprint import BED_TOL
 from augura.report import Finding, Severity
 
@@ -59,14 +59,23 @@ def _is_bridgeable(face: Any, shape: Shape[Any], z_plane: float, bed_tol: float)
     return True
 
 
-def _curved_finding(area: float, location: tuple[float, float, float], face: Any) -> Finding:
+def _curved_finding(curved: CurvedOverhang, face: Any) -> Finding:
+    if curved.measured:
+        message = (
+            f"{curved.area:.1f} mm2 of a {face.area:.1f} mm2 curved face is past the"
+            " support angle and needs support"
+        )
+    else:
+        message = (
+            f"Curved face could not be measured, so all {face.area:.1f} mm2 of it is"
+            " counted as needing support - check it by eye"
+        )
     return Finding(
         kind="overhang",
         severity=Severity.WARNING,
-        message=f"{area:.1f} mm2 of a {face.area:.1f} mm2 curved face is past the"
-        " support angle and needs support",
-        area=area,
-        location=location,
+        message=message,
+        area=curved.area,
+        location=curved.location,
     )
 
 
@@ -94,7 +103,7 @@ def find_overhangs(
     A curved face is an ``overhang`` when any of it is past ``support_angle``; its
     ``area`` is only the part past the limit, and ``location`` that part's centroid.
     Where it merely touches the build plate, along a line or at a point, nothing is
-    deducted.
+    deducted. A curved face that cannot be measured is counted in full, and says so.
 
     Pass ``faces`` to avoid re-iterating ``shape.faces()`` when the caller
     already holds the list.
@@ -109,7 +118,7 @@ def find_overhangs(
             fbb = face.bounding_box()
             on_bed = abs(fbb.min.Z - z_min) < bed_tol and abs(fbb.max.Z - z_min) < bed_tol
             if curved.area > 0.0 and not on_bed:
-                findings.append(_curved_finding(curved.area, curved.location, face))
+                findings.append(_curved_finding(curved, face))
             continue
 
         normal = face.normal_at(face.center())
