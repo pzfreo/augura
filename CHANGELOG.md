@@ -5,6 +5,12 @@ between releases `pyproject.toml` carries a `.devN` suffix.
 
 ## 0.1.9
 
+- **A curved face's overhang is the area past the support angle** (#66). It used to be judged by
+  the normal at one point, so a horizontal bore, a rod lying on the bed or a ball reported
+  nothing, or the whole face, depending on how it was turned. The exact path now integrates the
+  surface's own normals over the trimmed face. Parts with horizontal holes, however small, or with
+  rounded bottom edges now get an `overhang` warning for that area, and `orientations` can rank
+  poses differently. Flat faces are judged as before.
 - **Support build123d 0.15** (`build123d>=0.10,<0.16`), which replaces the `OCP` bindings with
   `nanocct`. augura uses whichever the installed build123d uses.
 - **CadQuery input needs build123d < 0.15.** CadQuery is built on OCP, so its shapes cannot be

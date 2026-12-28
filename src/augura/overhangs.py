@@ -4,7 +4,9 @@ Classifies every downward-facing face of a solid by its angle from horizontal,
 reading exact OpenCASCADE face normals (not tessellated approximations). A face
 whose normal points within ``support_angle`` of straight-down is a printability
 overhang — *unless* it is resting on the build plate, in which case it is a
-bed-contact face and needs no support.
+bed-contact face and needs no support. A flat face is judged by its one normal;
+a curved face by the area of it that is past the limit
+(:mod:`augura.curved_overhang`).
 """
 
 from __future__ import annotations
@@ -13,9 +15,10 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
-from build123d import Face, Shape
+from build123d import Face, GeomType, Shape
 from build123d.topology import topo_explore_connected_faces
 
+from augura.curved_overhang import measure_curved_overhang
 from augura.footprint import BED_TOL
 from augura.report import Finding, Severity
 
@@ -56,6 +59,17 @@ def _is_bridgeable(face: Any, shape: Shape[Any], z_plane: float, bed_tol: float)
     return True
 
 
+def _curved_finding(area: float, location: tuple[float, float, float], face: Any) -> Finding:
+    return Finding(
+        kind="overhang",
+        severity=Severity.WARNING,
+        message=f"{area:.1f} mm2 of a {face.area:.1f} mm2 curved face is past the"
+        " support angle and needs support",
+        area=area,
+        location=location,
+    )
+
+
 def find_overhangs(
     shape: Shape[Any],
     *,
@@ -77,13 +91,27 @@ def find_overhangs(
     :func:`_is_bridgeable`). The underside of a floating or cantilevered mass is
     never a bridge, however narrow, because it has no walls to bridge between.
 
+    A curved face is an ``overhang`` when any of it is past ``support_angle``; its
+    ``area`` is only the part past the limit, and ``location`` that part's centroid.
+    Where it merely touches the build plate, along a line or at a point, nothing is
+    deducted.
+
     Pass ``faces`` to avoid re-iterating ``shape.faces()`` when the caller
     already holds the list.
     """
+    max_nz = -max(_DOWNWARD_TOL, math.cos(math.radians(support_angle - _ANGLE_TOL)))
     z_min = shape.bounding_box().min.Z
     findings: list[Finding] = []
 
     for face in faces if faces is not None else shape.faces():
+        curved = None if face.geom_type == GeomType.PLANE else measure_curved_overhang(face, max_nz)
+        if curved is not None:
+            fbb = face.bounding_box()
+            on_bed = abs(fbb.min.Z - z_min) < bed_tol and abs(fbb.max.Z - z_min) < bed_tol
+            if curved.area > 0.0 and not on_bed:
+                findings.append(_curved_finding(curved.area, curved.location, face))
+            continue
+
         normal = face.normal_at(face.center())
         nz = normal.Z
 

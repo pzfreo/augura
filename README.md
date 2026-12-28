@@ -23,7 +23,7 @@ explainable printability report.
 
 | Check | What it flags |
 |---|---|
-| **overhangs** | downward faces shallower than the support angle (bed contact excluded) |
+| **overhangs** | downward faces shallower than the support angle (bed contact excluded); on a curved face, only the area past the angle |
 | **bridges** | flat, wall-bounded ceilings narrow enough to bridge without support (info, not a warning) |
 | **orientation search** | ranks candidate poses by unsupported overhang area |
 | **manifold / watertight** | a part that isn't a closed solid |
