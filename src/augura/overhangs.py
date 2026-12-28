@@ -12,7 +12,7 @@ a curved face by the area of it that is past the limit
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Any
 
 from build123d import Face, GeomType, Shape, Vector
@@ -68,75 +68,57 @@ def _cylinder(face: Any) -> tuple[Vector, Vector, float]:
 
 
 def _bore_span(
-    face: Any, shape: Shape[Any], curved: CurvedOverhang, support_angle: float, bed: float
+    face: Any, shape: Shape[Any], curved: CurvedOverhang, support_angle: float, max_bridge: float
 ) -> float | None:
-    """The width a bridge crosses under the roof of a horizontal bore, or a slot's round top.
+    """The width a bridge crosses under the roof of a narrow horizontal bore, or None.
 
-    None if the face is no such roof: not a cylinder lying within ``_FLAT_TOL`` of
-    horizontal, bulging down instead of arching over, or without walls to land on.
-    The width is the chord across the axis at the support angle, whatever part of the
-    bore this face is: STEP files often split one into two halves. ``bed`` is the height
-    up to which an edge rests on the build plate.
+    The width is the chord across the axis at the support angle. The bore has to be
+    closed all the way round, so that there is a wall on both sides whatever lies beyond
+    it: a slot's round top, a groove or a hole with an opening in its side is no bore.
+    STEP files often split one into halves, so all its pieces are looked at together.
     """
     if face.geom_type != GeomType.CYLINDER or not curved.measured:
         return None
     origin, axis, radius = _cylinder(face)
-    if abs(axis.Z) > math.sin(math.radians(_FLAT_TOL)):
+    span = 2 * radius * math.sin(math.radians(min(support_angle, 90.0)))
+    if span > max_bridge or abs(axis.Z) > math.sin(math.radians(_FLAT_TOL)):
         return None
 
     def from_axis(point: Vector) -> Vector:
         return point - origin - axis * (point - origin).dot(axis)
 
+    def is_same_bore(other: Any) -> bool:
+        if other.geom_type != GeomType.CYLINDER:
+            return False
+        start, direction, other_radius = _cylinder(other)
+        ends = (start, start + direction * radius)
+        return abs(other_radius - radius) < BED_TOL and all(
+            from_axis(p).length < BED_TOL for p in ends
+        )
+
     if from_axis(Vector(*curved.location)).Z < 0:
-        return None
-    steepest = math.cos(math.radians(min(support_angle, 90.0)))
-    for edge in face.edges():
-        middle, chord = edge @ 0.5, (edge @ 1) - (edge @ 0)
-        out = from_axis(middle)
-        top = edge.bounding_box().max.Z
-        others = [Face(f) for f in topo_explore_connected_faces(edge, shape)]
-        others = [f for f in others if not f.wrapped.IsSame(face.wrapped)]
-        # The seam of a full bore. An edge cut there keeps the mark, but has another face.
-        if not others and occt("BRep").BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped):
-            continue
-        if abs(chord.dot(axis)) > max(chord.length / 2, BED_TOL):
-            # Along the bore: its wall must carry on, not end in an outer face, a wider
-            # roof or a ridge between two arcs, which would hang in the air.
-            held = top <= bed or any(
-                _carries_on(f, middle, out, steepest) or _is_same_bore(f, radius, from_axis)
-                for f in others
-            )
-        else:
-            # Across it, at an end: something must reach below the roof.
-            limit = middle.Z - out.Z + radius * steepest
-            held = top <= limit + BED_TOL or any(
-                limit - BED_TOL > f.bounding_box().min.Z for f in others
-            )
-        if not held:
-            return None
-    return 2 * radius * math.sin(math.acos(steepest))
+        return None  # the underside of a rod
+    pieces = [face]
+    for piece in pieces:  # grows as the rest of the bore is found
+        for edge in piece.edges():
+            others = [Face(f) for f in topo_explore_connected_faces(edge, shape)]
+            others = [f for f in others if not f.wrapped.IsSame(piece.wrapped)]
+            rest = [f for f in others if is_same_bore(f)]
+            if rest:
+                known = [p.wrapped for p in pieces]
+                pieces += [f for f in rest if not any(f.wrapped.IsSame(k) for k in known)]
+                continue
+            # An edge cut along a seam keeps the mark, but has another face.
+            if not others and occt("BRep").BRep_Tool.IsClosed_s(edge.wrapped, piece.wrapped):
+                continue
+            # Only an end of the bore may be left, and that runs across the axis.
+            if any(abs((edge % (i / 16)).dot(axis)) > 0.5 for i in range(17)):
+                return None
+    return span
 
 
-def _carries_on(other: Any, point: Vector, out: Vector, steepest: float) -> bool:
-    """True if ``other`` goes on from a bore's edge as its wall or floor: it faces the
-    axis, needs no support itself, and runs down from there or is the floor."""
-    normal = other.normal_at(point)
-    if normal.dot(out) >= 0 or -steepest - _DOWNWARD_TOL > normal.Z:
-        return False
-    return bool(normal.Z > _DOWNWARD_TOL or other.bounding_box().min.Z < point.Z - BED_TOL)
-
-
-def _is_same_bore(other: Any, radius: float, from_axis: Callable[[Vector], Vector]) -> bool:
-    if other.geom_type != GeomType.CYLINDER:
-        return False
-    origin, axis, other_radius = _cylinder(other)
-    return abs(other_radius - radius) < BED_TOL and all(
-        from_axis(p).length < BED_TOL for p in (origin, origin + axis * radius)
-    )
-
-
-def _curved_finding(curved: CurvedOverhang, span: float | None, max_bridge: float) -> Finding:
-    if span is not None and span <= max_bridge:
+def _curved_finding(curved: CurvedOverhang, span: float | None) -> Finding:
+    if span is not None:
         return Finding(
             kind="bridge",
             severity=Severity.INFO,
@@ -205,8 +187,8 @@ def find_overhangs(
             fbb = face.bounding_box()
             on_bed = abs(fbb.min.Z - z_min) < bed_tol and abs(fbb.max.Z - z_min) < bed_tol
             if curved.area > 0.0 and not on_bed:
-                span = _bore_span(face, shape, curved, support_angle, z_min + bed_tol)
-                findings.append(_curved_finding(curved, span, max_bridge))
+                span = _bore_span(face, shape, curved, support_angle, max_bridge)
+                findings.append(_curved_finding(curved, span))
             continue
 
         normal = face.normal_at(face.center())

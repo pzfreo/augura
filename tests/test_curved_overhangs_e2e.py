@@ -330,16 +330,11 @@ def test_only_a_level_hole_is_a_bridge(tilt: float) -> None:
     assert len(report.overhangs) == (0 if tilt < 1 else 1)
 
 
-def test_a_blind_hole_and_a_round_topped_slot_are_bridges() -> None:
-    block = Box(30, 20, 30, align=LOW)
-    blind = block - Pos(0, -10, 15) * Rot(90, 0, 0) * Cylinder(1.5, 20)
-    slot = block - Pos(0, 0, 15) * (
-        Rot(90, 0, 0) * Cylinder(2, 20) + Pos(0, 0, -5) * Box(4, 20, 10)
-    )
-    for part in (blind, slot):
-        report = analyze(part)
-        assert report.overhangs == ()
-        assert len(report.bridges) == 1
+def test_a_blind_hole_is_a_bridge() -> None:
+    blind = Box(30, 20, 30, align=LOW) - Pos(0, -10, 15) * Rot(90, 0, 0) * Cylinder(1.5, 20)
+    report = analyze(blind)
+    assert report.overhangs == ()
+    assert len(report.bridges) == 1
 
 
 @pytest.mark.parametrize(("diameter", "kind"), [(8.0, "overhang"), (6.0, "bridge")])
@@ -384,20 +379,29 @@ def test_a_roof_that_ends_on_a_hanging_ridge_still_warns() -> None:
         assert report.overhangs
 
 
-def test_a_hole_that_breaks_out_through_a_side_still_warns() -> None:
-    # The roof ends at the outer face, which goes up from there, over part of the length.
+def test_a_hole_that_is_not_closed_all_round_still_warns() -> None:
+    def hole(x: float, length: float = 60) -> Any:
+        return Pos(x, 0, 15) * Rot(90, 0, 0) * Cylinder(3, length)
+
     block = Box(20, 40, 30, align=LOW)
-    part = block - Pos(9, 0, 15) * Rot(90, 0, 0) * Cylinder(3, 30)
-    report = analyze(part)
-    assert report.bridges == ()
-    assert report.overhangs
+    for part in (
+        block - hole(9, 30),  # breaks out through a side, over part of its length
+        block - hole(0) - Pos(17, 0, 0) * Cylinder(15, 30, align=LOW),  # grazed by a shaft
+        block - hole(0) - Pos(5, 0, 14) * Box(10, 10, 2.5, align=LOW),  # a window beside it
+        block - hole(0) - Pos(0, 0, 10) * Box(6, 60, 10),  # a round-topped slot
+    ):
+        report = analyze(part)
+        assert report.bridges == ()
+        assert report.overhangs
 
 
-def test_a_groove_in_the_bottom_and_a_flat_floored_hole_are_bridges() -> None:
-    block = Box(30, 20, 30, align=LOW)
-    groove = block - Rot(90, 0, 0) * Cylinder(2, 20)
-    hole = Rot(90, 0, 0) * Cylinder(2, 20) - Pos(0, 0, -3) * Box(10, 20, 4)
-    for part in (groove, block - Pos(0, 0, 15) * hole):
+def test_a_hole_through_a_slanted_or_round_side_is_a_bridge() -> None:
+    hole = Rot(90, 0, 0) * Cylinder(2, 60)
+    post = Pos(0, 0, 15) * Rot(0, 0, 20) * hole
+    for part in (
+        Box(30, 20, 30, align=LOW) - post,
+        Cylinder(8, 30, align=LOW) - Pos(0, 0, 15) * hole,
+    ):
         report = analyze(part)
         assert report.overhangs == ()
         assert len(report.bridges) == 1
