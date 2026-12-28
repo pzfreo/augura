@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from itertools import pairwise
 from typing import Any
 
 from build123d import Face, GeomType, Shape, Vector
@@ -99,6 +100,7 @@ def _bore_span(
     if from_axis(Vector(*curved.location)).Z < 0:
         return None  # the underside of a rod
     pieces = [face]
+    turned = 0.0
     for piece in pieces:  # grows as the rest of the bore is found
         for edge in piece.edges():
             others = [Face(f) for f in topo_explore_connected_faces(edge, shape)]
@@ -114,7 +116,10 @@ def _bore_span(
             # Only an end of the bore may be left, and that runs across the axis.
             if any(abs((edge % (i / 16)).dot(axis)) > 0.5 for i in range(17)):
                 return None
-    return span
+            arms = [from_axis(edge @ (i / 16)) for i in range(17)]
+            turned += sum(a.get_angle(b) for a, b in pairwise(arms))
+    # Two ends, each once round: with less the bore is not closed, with more it has a window.
+    return span if abs(turned - 720.0) < 1.0 else None
 
 
 def _curved_finding(curved: CurvedOverhang, span: float | None) -> Finding:

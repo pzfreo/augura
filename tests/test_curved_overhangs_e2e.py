@@ -395,6 +395,20 @@ def test_a_hole_that_is_not_closed_all_round_still_warns() -> None:
         assert report.overhangs
 
 
+def test_a_hole_through_a_sharp_edge_still_warns() -> None:
+    # Only steep edges are left, but they meet at a point and leave a side open.
+    hole = Pos(0, 0, 15) * Rot(90, 0, 0) * Cylinder(3, 80)
+    half = math.radians(25)
+    wedge = make_face(
+        Polyline((2, 0), (-28, 30 * math.tan(half)), (-28, -30 * math.tan(half)), (2, 0))
+    )
+    rhombus = make_face(Polyline((2, 0), (0, 10), (-2, 0), (0, -10), (2, 0)))
+    for outline in (wedge, rhombus):
+        report = analyze(extrude(outline, 30) - hole)
+        assert report.bridges == ()
+        assert report.overhangs
+
+
 def test_a_hole_through_a_slanted_or_round_side_is_a_bridge() -> None:
     hole = Rot(90, 0, 0) * Cylinder(2, 60)
     post = Pos(0, 0, 15) * Rot(0, 0, 20) * hole

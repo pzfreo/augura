@@ -24,7 +24,7 @@ explainable printability report.
 | Check | What it flags |
 |---|---|
 | **overhangs** | downward faces shallower than the support angle (bed contact excluded); on a curved face, only the area past the angle |
-| **bridges** | flat, wall-bounded ceilings and horizontal round holes narrow enough to bridge without support (info, not a warning) |
+| **bridges** | flat, wall-bounded ceilings and horizontal round holes, closed all the way round, narrow enough to bridge without support (info, not a warning) |
 | **orientation search** | ranks candidate poses by unsupported overhang area |
 | **manifold / watertight** | a part that isn't a closed solid |
 | **tip-over** | centre of mass projecting outside the bed-contact footprint |
